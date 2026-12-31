@@ -29,18 +29,18 @@ jobs:
       - name: Test
         shell: bash
         run: |
-          set -o pipefail
+          set +e
           go test -race ./... 2>&1 | tee test.log
-          rc=$?
-          if [ $rc -ne 0 ]; then
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
             # 把失败信息以 annotation 形式输出，便于在页面上直接看到
-            grep -E "^(--- FAIL|FAIL|panic:)" test.log | head -40 | while IFS= read -r line; do
+            grep -E "^(--- FAIL|FAIL|panic:|#)" test.log | head -40 | while IFS= read -r line; do
               echo "::error::$line"
             done
-            grep -E "^[[:space:]]+[a-z0-9_]+_test\.go:[0-9]+:" test.log | head -40 | while IFS= read -r line; do
+            grep -E "_test\.go:[0-9]+:" test.log | head -40 | while IFS= read -r line; do
               echo "::error::$line"
             done
-            tail -40 test.log | while IFS= read -r line; do
+            tail -30 test.log | while IFS= read -r line; do
               echo "::error::$line"
             done
           fi
