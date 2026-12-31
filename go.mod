@@ -15,7 +15,7 @@ require (
 	github.com/pierrec/lz4/v4 v4.1.33
 	github.com/pterm/pterm v0.12.83
 	github.com/spf13/cobra v1.10.2
-	github.com/spf13/pflag v1.0.10
+	github.com/spf13/pflag v1.1.0
 	github.com/spf13/viper v1.21.0
 	github.com/ulikunitz/xz v0.5.17
 	github.com/yeka/zip v0.0.0-20231116150916-03d6312748a9
