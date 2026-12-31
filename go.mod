@@ -5,7 +5,7 @@ go 1.27.1
 require (
 	github.com/Microsoft/go-winio v0.6.4
 	github.com/abemedia/go-cabinet v0.3.0
-	github.com/andybalholm/brotli v1.2.6
+	github.com/andybalholm/brotli v1.3.0
 	github.com/bodgit/sevenzip v1.6.5
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/dsnet/compress v0.0.1
