@@ -214,6 +214,36 @@ func (c *crcCheck) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// checkNoSymlinkParents 检查 outDir 到 target 之间的每一级父目录都不是
+// 符号链接。归档可以先放一个符号链接条目（sub -> /tmp），再放同前缀的
+// 文件条目（sub/victim），若直接 MkdirAll/OpenFile 就会顺着链接写到
+// 输出目录之外（zip slip 的变体）。这里逐级 Lstat 拦截。
+func checkNoSymlinkParents(outDir, target string) error {
+	rel, err := filepath.Rel(outDir, target)
+	if err != nil {
+		return err
+	}
+	if rel == "." || strings.HasPrefix(rel, "..") {
+		return nil
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	cur := outDir
+	for i := 0; i < len(parts)-1; i++ {
+		cur = filepath.Join(cur, parts[i])
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil // 后续组件也不存在，MkdirAll 会创建
+			}
+			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("路径中的 %s 是符号链接，拒绝写入", cur)
+		}
+	}
+	return nil
+}
+
 func runExtract(archive string, fm *Format, opt *ExtractOptions, prog *Progress) (*ExtractStats, error) {
 	st := &ExtractStats{}
 	type dirTime struct {
@@ -285,7 +315,18 @@ func runExtract(archive string, fm *Format, opt *ExtractOptions, prog *Progress)
 			name = path.Base(name)
 		}
 		target := filepath.Join(opt.OutDir, filepath.FromSlash(name))
+		// 防符号链接逃逸：目标各级父目录不得是符号链接
+		if err := checkNoSymlinkParents(opt.OutDir, target); err != nil {
+			st.Errors++
+			logErr("%s: %v", name, err)
+			return nil
+		}
 		if e.IsDir {
+			if fi, err := os.Lstat(target); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+				st.Errors++
+				logErr("%s: 目标是符号链接，拒绝写入", name)
+				return nil
+			}
 			if err := os.MkdirAll(target, 0o755); err != nil {
 				return err
 			}
