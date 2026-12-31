@@ -64,7 +64,7 @@ jobs:
           fi
           exit $rc
       - name: Upload coverage
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: coverage-${{ matrix.os }}
           path: coverage.out
@@ -87,7 +87,7 @@ jobs:
       - name: Round-trip against official 7-Zip
         run: ./bench/interop.sh ./g7z
       - name: Upload g7z
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: g7z-linux-amd64
           path: g7z
