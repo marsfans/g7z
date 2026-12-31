@@ -107,7 +107,7 @@ func (c *WriterConfig) Verify() error {
 	if err = c.Matcher.verify(); err != nil {
 		return err
 	}
-	if c.Optimal && c.DictCap >= 1<<31 {
+	if c.Optimal && int64(c.DictCap) >= 1<<31 {
 		return errors.New("lzma: optimal parser requires DictCap < 2^31")
 	}
 
