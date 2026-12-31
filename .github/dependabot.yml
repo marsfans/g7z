@@ -4,7 +4,12 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
-    open-pull-requests-limit: 10
+    open-pull-requests-limit: 5
     labels: [dependencies, go]
     commit-message:
       prefix: "deps"
+    # 把同批依赖更新合并到单个 PR，避免每个依赖各占一个分支
+    groups:
+      go-dependencies:
+        patterns:
+          - "*"
