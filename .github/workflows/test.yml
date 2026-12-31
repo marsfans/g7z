@@ -46,7 +46,23 @@ jobs:
           fi
           exit $rc
       - name: Test coverage
-        run: go test -coverprofile=coverage.out -covermode=atomic ./...
+        shell: bash
+        run: |
+          set +e
+          go test -coverprofile=coverage.out -covermode=atomic ./... 2>&1 | tee cover.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            grep -E "^(--- FAIL|FAIL|panic:|#)" cover.log | head -40 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            grep -E "_test\.go:[0-9]+:" cover.log | head -40 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            tail -20 cover.log | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+          fi
+          exit $rc
       - name: Upload coverage
         uses: actions/upload-artifact@v4
         with:
