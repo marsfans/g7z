@@ -10,10 +10,14 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/klauspost/compress/flate"
 	"github.com/klauspost/compress/gzip"
+	"github.com/klauspost/compress/zstd"
+	"github.com/ulikunitz/xz"
 	yzip "github.com/yeka/zip"
 )
 
@@ -36,7 +40,8 @@ type AddOptions struct {
 	Solid     int64
 	Dict      int64
 	MHE       bool   // -mhe 头部加密
-	BCJ       string // on/off/auto // LZMA2 字典大小覆盖（-md / --md），0 = 按级别
+	BCJ       string // off/on/auto/x86/arm64
+	ZipMethod string // zip 压缩方法: deflate(默认) / store / zstd / xz
 	Excludes  []string
 	Recursive bool
 }
@@ -194,16 +199,110 @@ func copyFile(w io.Writer, f *InputFile, prog *Progress) error {
 	return err
 }
 
+// zip 压缩方法 ID（APPNOTE）：0=Store, 8=Deflate, 93=Zstandard, 95=XZ
+const (
+	zipMethodStore   = 0
+	zipMethodDeflate = 8
+	zipMethodZstd    = 93
+	zipMethodXZ      = 95
+)
+
+// zipMethodID 把 --method 取值映射为 zip 方法号。level 0 强制 Store。
+func zipMethodID(method string, level int) (uint16, error) {
+	m := strings.ToLower(strings.TrimSpace(method))
+	if level == 0 || m == "store" || m == "copy" {
+		return zipMethodStore, nil
+	}
+	switch m {
+	case "", "deflate":
+		return zipMethodDeflate, nil
+	case "zstd":
+		return zipMethodZstd, nil
+	case "xz":
+		return zipMethodXZ, nil
+	}
+	return 0, fmt.Errorf("不支持的 zip 压缩方法: %s（可选 deflate/store/zstd/xz）", method)
+}
+
+// newZstdZipWriter 返回指定等级的 zstd 写入器。
+func newZstdZipWriter(w io.Writer, level int) (io.WriteCloser, error) {
+	return zstd.NewWriter(w, zstd.WithEncoderLevel(zstd.EncoderLevelFromZstd(level)))
+}
+
+// lazyXZWriter 延迟创建 xz.Writer：xz.NewWriter 创建时立即写文件头，
+// 而 zip 写入器先创建压缩器再写本地文件头，直接创建会把 xz 头写在
+// zip 头之前导致归档损坏。首次 Write 时才真正创建。
+type lazyXZWriter struct {
+	w   io.Writer
+	lvl int
+	zw  *xz.Writer
+}
+
+func (l *lazyXZWriter) Write(p []byte) (int, error) {
+	if l.zw == nil {
+		cfg := xz.WriterConfig{DictCap: resolveDict(0, l.lvl, 0)}
+		zw, err := cfg.NewWriter(l.w)
+		if err != nil {
+			return 0, err
+		}
+		l.zw = zw
+	}
+	return l.zw.Write(p)
+}
+
+func (l *lazyXZWriter) Close() error {
+	if l.zw == nil {
+		cfg := xz.WriterConfig{DictCap: resolveDict(0, l.lvl, 0)}
+		zw, err := cfg.NewWriter(l.w)
+		if err != nil {
+			return err
+		}
+		l.zw = zw
+	}
+	return l.zw.Close()
+}
+
+// newXZZipWriter 返回指定字典等级的 xz 写入器（延迟创建）。
+func newXZZipWriter(w io.Writer, level int) (io.WriteCloser, error) {
+	return &lazyXZWriter{w: w, lvl: level}, nil
+}
+
+// yeka/zip 的压缩器注册表是包级全局的，加密 zip 的 zstd/xz 压缩器
+// 只注册一次，等级通过原子变量传入。
+var (
+	yzipZstdLevel atomic.Int32
+	yzipXZLevel   atomic.Int32
+	yzipOnce      sync.Once
+)
+
+func registerYzipCompressors() {
+	yzipOnce.Do(func() {
+		yzip.RegisterCompressor(zipMethodZstd, func(w io.Writer) (io.WriteCloser, error) {
+			return newZstdZipWriter(w, int(yzipZstdLevel.Load()))
+		})
+		yzip.RegisterCompressor(zipMethodXZ, func(w io.Writer) (io.WriteCloser, error) {
+			return newXZZipWriter(w, int(yzipXZLevel.Load()))
+		})
+	})
+}
+
 func writeZip(out string, files []*InputFile, opt AddOptions, prog *Progress) error {
+	method, err := zipMethodID(opt.ZipMethod, opt.Level)
+	if err != nil {
+		return err
+	}
 	o, err := os.Create(out)
 	if err != nil {
 		return err
 	}
 	defer o.Close()
 	if opt.Password != "" {
+		registerYzipCompressors()
+		yzipZstdLevel.Store(int32(opt.Level))
+		yzipXZLevel.Store(int32(opt.Level))
 		zw := yzip.NewWriter(o)
 		for _, f := range files {
-			fh := &yzip.FileHeader{Name: f.Name, Method: yzip.Deflate}
+			fh := &yzip.FileHeader{Name: f.Name, Method: method}
 			fh.SetModTime(f.ModTime)
 			fh.SetMode(f.Mode)
 			if f.IsDir {
@@ -213,9 +312,6 @@ func writeZip(out string, files []*InputFile, opt AddOptions, prog *Progress) er
 					return err
 				}
 				continue
-			}
-			if opt.Level == 0 {
-				fh.Method = yzip.Store
 			}
 			fh.SetPassword(opt.Password)
 			fh.SetEncryptionMethod(yzip.AES256Encryption)
@@ -237,6 +333,12 @@ func writeZip(out string, files []*InputFile, opt AddOptions, prog *Progress) er
 	zw.RegisterCompressor(stdzip.Deflate, func(w io.Writer) (io.WriteCloser, error) {
 		return flate.NewWriter(w, lvl)
 	})
+	zw.RegisterCompressor(zipMethodZstd, func(w io.Writer) (io.WriteCloser, error) {
+		return newZstdZipWriter(w, lvl)
+	})
+	zw.RegisterCompressor(zipMethodXZ, func(w io.Writer) (io.WriteCloser, error) {
+		return newXZZipWriter(w, lvl)
+	})
 	for _, f := range files {
 		fh, err := stdzip.FileInfoHeader(fileInfoOf(f))
 		if err != nil {
@@ -246,10 +348,8 @@ func writeZip(out string, files []*InputFile, opt AddOptions, prog *Progress) er
 		if f.IsDir {
 			fh.Name += "/"
 			fh.Method = stdzip.Store
-		} else if opt.Level == 0 {
-			fh.Method = stdzip.Store
 		} else {
-			fh.Method = stdzip.Deflate
+			fh.Method = method
 		}
 		fh.Modified = f.ModTime
 		w, err := zw.CreateHeader(fh)
