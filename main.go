@@ -50,15 +50,16 @@ no-color: false
 func rewriteArgs(args []string) []string {
 	out := make([]string, 0, len(args))
 	re := map[*regexp.Regexp]string{
-		regexp.MustCompile(`^-mx=?(\d)$`):           "--level=$1",
-		regexp.MustCompile(`^-md=?([\w]+)$`):        "--md=$1",
-		regexp.MustCompile(`^-mhe$`):                "--mhe",
-		regexp.MustCompile(`^-bcj=?(on|off|auto)$`): "--bcj=$1",
-		regexp.MustCompile(`^-mmt=?(\d+|on|off)$`):  "--threads=$1",
-		regexp.MustCompile(`^-ms=?([\w]+)$`):        "--solid=$1",
-		regexp.MustCompile(`^-ao([asu])$`):          "--overwrite=$1",
-		regexp.MustCompile(`^-sccrc(\w+)$`):         "--algo=$1",
-		regexp.MustCompile(`^-scrc(\w+)$`):          "--algo=$1",
+		regexp.MustCompile(`^-mx=?(\d)$`):                        "--level=$1",
+		regexp.MustCompile(`^-md=?([\w]+)$`):                     "--md=$1",
+		regexp.MustCompile(`^-mhe$`):                             "--mhe",
+		regexp.MustCompile(`^-bcj=?(on|off|auto|x86|arm64)$`):    "--bcj=$1",
+		regexp.MustCompile(`^-mmt=?(\d+|on|off)$`):               "--threads=$1",
+		regexp.MustCompile(`^-ms=?([\w]+)$`):                     "--solid=$1",
+		regexp.MustCompile(`(?i)^-mm=?(deflate|store|zstd|xz)$`): "--method=$1",
+		regexp.MustCompile(`^-ao([asu])$`):                       "--overwrite=$1",
+		regexp.MustCompile(`^-sccrc(\w+)$`):                      "--algo=$1",
+		regexp.MustCompile(`^-scrc(\w+)$`):                       "--algo=$1",
 	}
 	afterDD := false
 	for _, a := range args {
@@ -284,7 +285,7 @@ func main() {
 			if pw != "" && fm.Name != "7z" && fm.Name != "zip" && fm.Name != "rar" {
 				return fmt.Errorf("%s 不支持加密，请用 7z、zip 或 rar", fm.Name)
 			}
-			opt := AddOptions{Format: fm, Level: level, Password: pw, Threads: threads(), Solid: solid, Dict: dict, MHE: viper.GetBool("mhe"), BCJ: viper.GetString("bcj"), Excludes: viper.GetStringSlice("exclude"), Recursive: viper.GetBool("recursive")}
+			opt := AddOptions{Format: fm, Level: level, Password: pw, Threads: threads(), Solid: solid, Dict: dict, MHE: viper.GetBool("mhe"), BCJ: viper.GetString("bcj"), ZipMethod: viper.GetString("method"), Excludes: viper.GetStringSlice("exclude"), Recursive: viper.GetBool("recursive")}
 			files, err := collectInputs(args[1:], opt, strings.HasPrefix(fm.Name, "tar") || strings.HasPrefix(fm.Name, "cpio"), out)
 			if err != nil {
 				return err
@@ -319,9 +320,10 @@ func main() {
 	addCmd.Flags().Int("level", 5, "压缩级别 0-9，等同 -mx9")
 	addCmd.Flags().Int("threads", 0, "线程数，0=全部 CPU，等同 -mmt8")
 	addCmd.Flags().String("solid", "64m", "7z 固实块大小，off=不固实，等同 -ms=64m")
+	addCmd.Flags().String("method", "", "zip 压缩方法: deflate（默认）/store/zstd/xz，等同 -mm=zstd")
 	addCmd.Flags().String("md", "", "LZMA2 字典大小（7z/xz），如 64m、256m，覆盖 -mx 默认值，等同 -md=64m")
 	addCmd.Flags().Bool("mhe", false, "加密头部（文件名列表），等同 -mhe，7z / rar 且需密码")
-	addCmd.Flags().String("bcj", "off", "x86 BCJ 过滤器（可执行文件提速明显）: off/on/auto，on=所有固实块启用，auto=代码类文件占比≥50%时启用")
+	addCmd.Flags().String("bcj", "off", "BCJ 过滤器（可执行文件提速明显）: off/on/auto/x86/arm64，on=所有固实块启用，auto=代码类文件占比≥50%时启用，x86 与 arm64 强制指定")
 	addCmd.Flags().StringP("password", "p", "", "加密密码（7z/zip，AES-256）；单独 -p 交互输入")
 	addCmd.Flags().Bool("ask-password", false, "交互输入密码")
 	addCmd.Flags().StringSliceP("exclude", "x", nil, "排除的文件通配符，可多次使用")

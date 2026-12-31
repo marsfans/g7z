@@ -31,7 +31,7 @@ type SZOptions struct {
 	Threads    int
 	Dict       int64  // 用户指定的 LZMA2 字典大小（-md），0 = 按级别
 	HeaderEnc  bool   // -mhe 加密头部（文件名列表）
-	BCJ        string // on/off/auto（默认 auto：代码类 ≥50% 的固实块启用）
+	BCJ        string // off/on/auto/x86/arm64
 }
 
 type szFolder struct {
@@ -42,11 +42,11 @@ type szFolder struct {
 	codedSize  int64 // AES 之前（LZMA2 输出）的大小
 	iv         []byte
 	crcs       []uint32
-	bcj        bool // 该 folder 使用 x86 BCJ 过滤器
+	bcj        string // 该 folder 使用的 BCJ 过滤器："" 无 / "x86" / "arm64"
 	err        error
 }
 
-// shouldBCJ 决定一个固实块是否使用 x86 BCJ：可执行/目标码占比 ≥ 50%。
+// shouldBCJ 决定一个固实块是否使用 BCJ：可执行/目标码占比 ≥ 50%。
 func shouldBCJ(files []*InputFile, unpackSize int64) bool {
 	if unpackSize == 0 {
 		return false
@@ -58,6 +58,112 @@ func shouldBCJ(files []*InputFile, unpackSize int64) bool {
 		}
 	}
 	return codeSize*2 >= unpackSize
+}
+
+// pickBCJ 按 -bcj 模式选择固实块使用的过滤器（"" 表示不用）：
+// off 禁用；on 全部启用；auto 仅在代码类占比 ≥50% 时启用；
+// x86 / arm64 强制指定。on 与 auto 会按可执行文件头自动判断架构。
+func pickBCJ(mode string, files []*InputFile, unpackSize int64) string {
+	switch mode {
+	case "", "off", "none":
+		return ""
+	case "x86":
+		return "x86"
+	case "arm64":
+		return "arm64"
+	case "on":
+		return detectArch(files)
+	case "auto":
+		if !shouldBCJ(files, unpackSize) {
+			return ""
+		}
+		return detectArch(files)
+	}
+	return ""
+}
+
+// detectArch 按可执行文件头判断固实块里代码文件的架构，默认 x86。
+// 目前识别 ELF / PE / Mach-O 三种常见格式（x86 与 arm64）。
+func detectArch(files []*InputFile) string {
+	var arm, x86 int64
+	for _, f := range files {
+		if categoryRank(f.Name) != 1 || f.IsDir || f.Size < 4 {
+			continue
+		}
+		switch fileArch(f.Path) {
+		case "arm64":
+			arm += f.Size
+		case "x86":
+			x86 += f.Size
+		}
+	}
+	if arm > x86 {
+		return "arm64"
+	}
+	return "x86"
+}
+
+// fileArch 读文件头判断可执行文件的架构，识别不出返回 ""。
+func fileArch(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	var b [64]byte
+	n, _ := f.Read(b[:])
+	if n < 4 {
+		return ""
+	}
+	// ELF：e_machine 在 18-19 字节（按 ei_data 指定的大/小端）
+	if b[0] == 0x7f && b[1] == 'E' && b[2] == 'L' && b[3] == 'F' && n >= 20 {
+		var mach uint16
+		if b[5] == 2 { // 大端
+			mach = uint16(b[18])<<8 | uint16(b[19])
+		} else {
+			mach = uint16(b[19])<<8 | uint16(b[18])
+		}
+		switch mach {
+		case 0xB7:
+			return "arm64"
+		case 0x3E, 0x03, 0x06:
+			return "x86"
+		}
+		return ""
+	}
+	// PE：MZ 头 + PE 签名 + Machine
+	if b[0] == 'M' && b[1] == 'Z' && n >= 64 {
+		off := int(uint32(b[60]) | uint32(b[61])<<8 | uint32(b[62])<<16 | uint32(b[63])<<24)
+		if off > 0 && off+6 <= n && string(b[off:off+4]) == "PE\x00\x00" {
+			mach := uint16(b[off+4]) | uint16(b[off+5])<<8
+			switch mach {
+			case 0xAA64:
+				return "arm64"
+			case 0x8664, 0x014C:
+				return "x86"
+			}
+		}
+		return ""
+	}
+	// Mach-O：magic + cputype
+	magicLE := uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 | uint32(b[3])<<24
+	magicBE := uint32(b[3]) | uint32(b[2])<<8 | uint32(b[1])<<16 | uint32(b[0])<<24
+	if n >= 8 && (magicLE == 0xFEEDFACF || magicLE == 0xFEEDFACE || magicLE == 0xCFFAEDFE || magicLE == 0xCEFAEDFE) {
+		cpu := uint32(b[4]) | uint32(b[5])<<8 | uint32(b[6])<<16 | uint32(b[7])<<24
+		if magicLE == 0xCFFAEDFE || magicLE == 0xCEFAEDFE {
+			// 大端读取
+			cpu = uint32(b[7]) | uint32(b[6])<<8 | uint32(b[5])<<16 | uint32(b[4])<<24
+		}
+		switch cpu {
+		case 0x0100000C: // CPU_TYPE_ARM64
+			return "arm64"
+		case 0x01000007, 0x00000007: // CPU_TYPE_X86_64 / X86
+			return "x86"
+		}
+		return ""
+	}
+	_ = magicBE
+	return ""
 }
 
 // categoryRank 按扩展名把文件归类，用于固实分组：同类型数据相邻，
@@ -119,9 +225,9 @@ func write7z(out string, files []*InputFile, opt SZOptions, prog *Progress) erro
 		cur.files = append(cur.files, f)
 		cur.unpackSize += f.Size
 	}
-	if opt.BCJ == "on" || opt.BCJ == "auto" {
+	if opt.BCJ != "" && opt.BCJ != "off" && opt.BCJ != "none" {
 		for _, fd := range folders {
-			fd.bcj = opt.BCJ == "on" || shouldBCJ(fd.files, fd.unpackSize)
+			fd.bcj = pickBCJ(opt.BCJ, fd.files, fd.unpackSize)
 		}
 	}
 
@@ -240,7 +346,7 @@ func compressFolder(fd *szFolder, opt SZOptions, key []byte, prog *Progress) err
 	codedCounter := &countWriter{w: sink}
 	var enc io.Writer = codedCounter
 	var lz *lzma.Writer2
-	var bcjW *bcjX86Writer
+	var bcjW bcjWriter
 	if opt.Level > 0 {
 		cfg := lzma.Writer2Config{DictCap: resolveDict(opt.Dict, opt.Level, fd.unpackSize)}
 		if opt.Level >= 5 {
@@ -256,8 +362,13 @@ func compressFolder(fd *szFolder, opt SZOptions, key []byte, prog *Progress) err
 			return err
 		}
 		enc = lz
-		if fd.bcj {
-			bcjW = newBCJX86Writer(enc)
+		if fd.bcj != "" {
+			switch fd.bcj {
+			case "arm64":
+				bcjW = newBCJARM64Writer(enc)
+			default:
+				bcjW = newBCJX86Writer(enc)
+			}
 			enc = bcjW
 		}
 	}
@@ -521,7 +632,7 @@ func build7zHeader(files []*InputFile, folders []*szFolder, opt SZOptions) []byt
 		}
 		b.WriteByte(0x0C)
 		for _, fd := range folders {
-			if fd.bcj {
+			if fd.bcj != "" {
 				if opt.Password != "" {
 					b.num(uint64(fd.codedSize)) // coder AES 输出
 				}
@@ -639,10 +750,16 @@ func writeFolder(b *hbuf, fd *szFolder, opt SZOptions) {
 	if opt.Password != "" {
 		nCoders = 2
 	}
-	if fd.bcj {
+	if fd.bcj != "" {
 		nCoders++
 	}
 	writeBCJ := func() {
+		if fd.bcj == "arm64" {
+			// ARM64：单字节 id 0x0A，无属性
+			b.WriteByte(0x01)
+			b.WriteByte(0x0A)
+			return
+		}
 		// x86 BCJ：id 03 03 01 03，无属性（flag 0x04 = idSize 4）
 		b.WriteByte(0x04)
 		b.Write([]byte{0x03, 0x03, 0x01, 0x03})
@@ -659,13 +776,13 @@ func writeFolder(b *hbuf, fd *szFolder, opt SZOptions) {
 		b.num(1)
 		b.WriteByte(lzma2DictProp(dict))
 	}
-	if fd.bcj && opt.Level == 0 {
+	if fd.bcj != "" && opt.Level == 0 {
 		// 存储模式下 BCJ 无意义，忽略
-		fd.bcj = false
+		fd.bcj = ""
 	}
 	b.num(uint64(nCoders))
 	switch {
-	case fd.bcj && opt.Password != "":
+	case fd.bcj != "" && opt.Password != "":
 		// 解码顺序：coder0: 7zAES, coder1: LZMA2, coder2: BCJ
 		b.WriteByte(0x24)
 		b.Write([]byte{0x06, 0xF1, 0x07, 0x01})
@@ -679,7 +796,7 @@ func writeFolder(b *hbuf, fd *szFolder, opt SZOptions) {
 		b.num(0) // out: AES 的输出流
 		b.num(2) // in: BCJ 的输入流
 		b.num(1) // out: LZMA2 的输出流
-	case fd.bcj:
+	case fd.bcj != "":
 		// 解码顺序：coder0: LZMA2, coder1: BCJ
 		writeMain()
 		writeBCJ()
