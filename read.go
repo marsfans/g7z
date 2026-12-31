@@ -2,6 +2,8 @@ package main
 
 import (
 	"archive/tar"
+	stdzip "archive/zip"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -144,6 +146,59 @@ func walkZip(path, password string, fn WalkFunc) error {
 		}
 	}
 	return nil
+}
+
+// zipHeaderCRCs 一次性读取 zip 中所有条目的本地文件头 CRC，
+// 返回 名称 -> CRC 的映射。官方 7-Zip 在测试时会同时校验中央目录
+// 与本地文件头的一致性，yeka/zip 只使用中央目录的值，因此本地头
+// 被篡改时无法发现。这里从数据偏移反向定位本地文件头取出其 CRC，
+// 供完整性测试比对。本地头 CRC 为 0 表示未预写校验值（流式写入的
+// 常见情况，由 data descriptor 承载），调用方应跳过比对。
+func zipHeaderCRCs(path string) map[string]uint32 {
+	out := map[string]uint32{}
+	zr, err := stdzip.OpenReader(path)
+	if err != nil {
+		return out
+	}
+	defer zr.Close()
+	raw, err := os.Open(path)
+	if err != nil {
+		return out
+	}
+	defer raw.Close()
+	for _, f := range zr.File {
+		off, err := f.DataOffset()
+		if err != nil || off < 18 {
+			continue
+		}
+		// 本地文件头: 签名(4) 版本(2) 标志(2) 方法(2) 时间(2) 日期(2) CRC(4)
+		const (
+			localHeaderCRCOffset = 14
+			sigLen               = 4
+		)
+		// 从数据起点往回读一段，找最后一个 "PK\x03\x04" 作为本地头位置。
+		// 本地头与数据之间不再有其他结构，因此最后一次出现即为正确位置。
+		back := int64(1 << 16)
+		if back > off {
+			back = off
+		}
+		buf := make([]byte, back)
+		if _, err := raw.ReadAt(buf, off-back); err != nil && err != io.EOF {
+			continue
+		}
+		pos := -1
+		for i := len(buf) - sigLen; i >= 0; i-- {
+			if buf[i] == 'P' && buf[i+1] == 'K' && buf[i+2] == 0x03 && buf[i+3] == 0x04 {
+				pos = i
+				break
+			}
+		}
+		if pos < 0 || pos+localHeaderCRCOffset+4 > len(buf) {
+			continue
+		}
+		out[f.Name] = binary.LittleEndian.Uint32(buf[pos+localHeaderCRCOffset : pos+localHeaderCRCOffset+4])
+	}
+	return out
 }
 
 func walkRar(path, password string, fn WalkFunc) error {

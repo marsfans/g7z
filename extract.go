@@ -222,6 +222,11 @@ func runExtract(archive string, fm *Format, opt *ExtractOptions, prog *Progress)
 	}
 	var dirTimes []dirTime
 	buf := make([]byte, 1<<20)
+	// zip 需要比对本地文件头与中央目录的 CRC，先一次性取出映射。
+	var zipCRCs map[string]uint32
+	if fm.Name == "zip" {
+		zipCRCs = zipHeaderCRCs(archive)
+	}
 	err := walkArchive(archive, fm, opt.Password, func(e *Entry, open func() (io.ReadCloser, error)) error {
 		if !matchFilter(e.Name, opt.Filters) {
 			return nil
@@ -251,10 +256,23 @@ func runExtract(archive string, fm *Format, opt *ExtractOptions, prog *Progress)
 				logErr("%s: %v", name, wrapPwErr(err, opt.Password))
 				return nil
 			}
-			if e.HasCRC && e.CRC != cc.h && fm.Name == "7z" {
+			// CRC 为 0 表示该条目未提供校验值（如 AES 加密的 zip
+			// 无法对密文做 CRC），此时跳过校验。
+			if e.HasCRC && e.CRC != 0 && e.CRC != cc.h {
 				st.Errors++
 				logErr("%s: CRC 校验失败", name)
 				return nil
+			}
+			// zip 额外校验本地文件头与中央目录的 CRC 是否一致，
+			// 防止有人只篡改本地头（yeka/zip 只用中央目录的值）。
+			// 本地头 CRC 为 0 表示未预写校验值（流式写入时的常见
+			// 情况，此时由 data descriptor 承载），跳过比对。
+			if fm.Name == "zip" && e.HasCRC && e.CRC != 0 {
+				if hc, ok := zipCRCs[e.Name]; ok && hc != 0 && hc != e.CRC {
+					st.Errors++
+					logErr("%s: CRC 校验失败（本地文件头与中央目录不一致）", name)
+					return nil
+				}
 			}
 			st.Files++
 			st.Bytes += n
@@ -313,7 +331,9 @@ func runExtract(archive string, fm *Format, opt *ExtractOptions, prog *Progress)
 			rc.Close()
 			return err
 		}
-		n, err := io.CopyBuffer(io.MultiWriter(out, prog), rc, buf)
+		// 解压时同样校验 CRC，保证 x 与 t 的结果一致。
+		cc := &crcCheck{r: rc}
+		n, err := io.CopyBuffer(io.MultiWriter(out, prog), cc, buf)
 		rc.Close()
 		cerr := out.Close()
 		if err == nil {
@@ -327,6 +347,20 @@ func runExtract(archive string, fm *Format, opt *ExtractOptions, prog *Progress)
 			st.Errors++
 			logErr("%s: %v", name, wrapPwErr(err, opt.Password))
 			return nil
+		}
+		if e.HasCRC && e.CRC != 0 && e.CRC != cc.h {
+			os.Remove(final)
+			st.Errors++
+			logErr("%s: CRC 校验失败", name)
+			return nil
+		}
+		if fm.Name == "zip" && e.HasCRC && e.CRC != 0 {
+			if hc, ok := zipCRCs[e.Name]; ok && hc != 0 && hc != e.CRC {
+				os.Remove(final)
+				st.Errors++
+				logErr("%s: CRC 校验失败（本地文件头与中央目录不一致）", name)
+				return nil
+			}
 		}
 		if perm&0o200 == 0 {
 			os.Chmod(final, perm)

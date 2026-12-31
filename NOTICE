@@ -1,0 +1,41 @@
+# NOTICE
+
+g7z — 类 7-Zip 的多格式压缩工具（Go 实现）
+
+本项目自身代码采用 MIT 许可证，见 [LICENSE](LICENSE)。
+
+## 内置子包
+
+以下子包为第三方代码的移植或衍生实现，各自保留原始版权声明与许可证：
+
+| 子包 | 描述 | 原始来源 | 许可证 |
+|---|---|---|---|
+| `bz3/` | bzip3 (.bz3) 纯 Go 移植 | [libbz3](https://gitlab.com/bzip3/libbz3) by Kamila Szewczyk | LGPL-3.0（见 `bz3/LICENSE`） |
+| `lzma/` | LZMA/LZMA2 编码器，fork 自 ulikunitz/xz | [ulikunitz/xz](https://github.com/ulikunitz/xz) by Ulrich Kunitz | BSD-2-Clause（见 `lzma/LICENSE`） |
+| `internal/randtxt/` | 英文三元组语言模型（仅测试用） | 源自 ulikunitz/xz 的 randtxt | BSD-2-Clause |
+
+`bz3` 为 LGPL-3.0。LGPL 允许在满足 LGPL 条款的前提下以独立库形式使用与再分发；
+本仓库保留了 `bz3/LICENSE` 全文，修改后的版本也可按 LGPL 要求提供源码。
+
+## 外部依赖
+
+g7z 通过 Go module 引入以下第三方库，各库的许可证由其各自项目提供：
+
+- `github.com/bodgit/sevenzip` — 7z 读取
+- `github.com/yeka/zip` — ZIP 读写（AES-256 加密）
+- `github.com/nwaples/rardecode/v2` — RAR 读取
+- `github.com/ulikunitz/xz` — xz / lzma 编码
+- `github.com/klauspost/compress` — zstd / gzip / flate / snappy
+- `github.com/dsnet/compress` — bzip2
+- `github.com/pierrec/lz4/v4` — lz4
+- `github.com/andybalholm/brotli` — brotli
+- `github.com/abemedia/go-cabinet` — Cabinet 读取
+- `github.com/Microsoft/go-winio` — WIM 的 LZX 解码
+- `github.com/spf13/cobra`、`github.com/spf13/pflag`、`github.com/spf13/viper` — 命令行与配置
+- `github.com/pterm/pterm`、`github.com/charmbracelet/lipgloss`、`github.com/muesli/termenv` — 终端渲染
+- `golang.org/x/term`、`golang.org/x/crypto` — 终端与密码学
+
+## 格式兼容性说明
+
+g7z 生成的归档通过官方 7-Zip 的 `t` / `x` 校验；官方 7-Zip 生成的归档可由
+g7z 正常读取。压缩格式本身由各自的规范与参考实现定义。
